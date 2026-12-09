@@ -1,0 +1,60 @@
+Jendela valid 184, kelompok 5
+
+Random Forest tiga sensor dari maket
+gerak-01 | gyro 94.7 °/s | label waspada | prediksi bahaya
+gerak-02 | gyro 181.1 °/s | label bahaya | prediksi bahaya
+gerak-03 | gyro 28.0 °/s | label bahaya | prediksi waspada
+              precision    recall  f1-score   support
+
+        aman      1.000     1.000     1.000        64
+     waspada      0.992     0.992     0.992       118
+      bahaya      0.500     0.500     0.500         2
+
+    accuracy                          0.989       184
+   macro avg      0.831     0.831     0.831       184
+weighted avg      0.989     0.989     0.989       184
+
+Matriks kebingungan (aman, waspada, bahaya)
+[[ 64   0   0]
+ [  0 117   1]
+ [  0   1   1]]
+Kalibrasi tanah: 2700 baris primer dan 40637 baris Mendeley.
+
+Random Forest tiga sensor + probabilitas basah dari tanah primer
+gerak-01 | gyro 94.7 °/s | label waspada | prediksi bahaya
+gerak-02 | gyro 181.1 °/s | label bahaya | prediksi bahaya
+gerak-03 | gyro 28.0 °/s | label bahaya | prediksi waspada
+              precision    recall  f1-score   support
+
+        aman      1.000     1.000     1.000        64
+     waspada      0.992     0.992     0.992       118
+      bahaya      0.500     0.500     0.500         2
+
+    accuracy                          0.989       184
+   macro avg      0.831     0.831     0.831       184
+weighted avg      0.989     0.989     0.989       184
+
+Matriks kebingungan (aman, waspada, bahaya)
+[[ 64   0   0]
+ [  0 117   1]
+ [  0   1   1]]
+
+Random Forest tiga sensor + probabilitas basah dari tanah primer dan Mendeley
+gerak-01 | gyro 94.7 °/s | label waspada | prediksi bahaya
+gerak-02 | gyro 181.1 °/s | label bahaya | prediksi bahaya
+gerak-03 | gyro 28.0 °/s | label bahaya | prediksi waspada
+              precision    recall  f1-score   support
+
+        aman      1.000     1.000     1.000        64
+     waspada      0.992     0.992     0.992       118
+      bahaya      0.500     0.500     0.500         2
+
+    accuracy                          0.989       184
+   macro avg      0.831     0.831     0.831       184
+weighted avg      0.989     0.989     0.989       184
+
+Matriks kebingungan (aman, waspada, bahaya)
+[[ 64   0   0]
+ [  0 117   1]
+ [  0   1   1]]
+Model disimpan ke data-primer/pelatihan/model_status_pilot.joblib.
