@@ -23,6 +23,7 @@ class MaketOrientation {
 
   void invalidate() { stableCount = 0; }
   bool active() const { return saved.active; }
+  bool closingDanger() const { return waitForDangerToClear; }
   bool muted() const { return saved.muted; }
 
   void update(Tilt angle, bool valid, float peak, const GyroThresholds &thresholds) {
@@ -41,7 +42,8 @@ class MaketOrientation {
       persist(next);
     }
     const bool danger = peak >= thresholds.dangerTenths / 10.0f;
-    if (danger && !saved.active) {
+    if (valid && !danger) waitForDangerToClear = false;
+    if (danger && !saved.active && !waitForDangerToClear) {
       State next = saved;
       ++next.event;
       next.active = true;
@@ -56,7 +58,7 @@ class MaketOrientation {
     if (!takeAlarmCommand(command) || command.revision <= saved.revision) return;
     result = command.revision;
     accepted = false;
-    if (command.event != saved.event || !stable() || danger) return;
+    if (command.event != saved.event || (command.action != 3 && (!stable() || danger))) return;
 
     State next = saved;
     if (command.action == 1 && saved.active && !saved.muted) {
@@ -67,7 +69,7 @@ class MaketOrientation {
       next.reference = current;
       next.ready = true;
     } else if (command.action == 3 && saved.active) {
-      if (!saved.hasEnd) {
+      if (!saved.hasEnd && valid) {
         next.end = current;
         next.hasEnd = true;
       }
@@ -78,6 +80,7 @@ class MaketOrientation {
     }
     next.revision = command.revision;
     accepted = persist(next);
+    if (accepted && command.action == 3) waitForDangerToClear = danger;
   }
 
   void format(char *buffer, size_t size, bool valid) const {
@@ -107,6 +110,7 @@ class MaketOrientation {
   uint8_t stableCount = 0;
   uint32_t result = 0;
   bool accepted = false;
+  bool waitForDangerToClear = false;
   bool stable() const { return stableCount >= 3; }
 
   bool persist(const State &next) {

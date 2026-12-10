@@ -374,6 +374,6 @@ void loop() {
   }
   serviceBuzzer(orientation.active() ? (orientation.muted() ? AlarmStatus::Safe : AlarmStatus::Danger) :
                 !calibrated ? AlarmStatus::GyroFault :
-                warningActive ? AlarmStatus::Warning : AlarmStatus::Safe, millis());
+                warningActive && !orientation.closingDanger() ? AlarmStatus::Warning : AlarmStatus::Safe, millis());
   delay(100);
 }
