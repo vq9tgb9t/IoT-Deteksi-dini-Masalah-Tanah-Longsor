@@ -16,6 +16,7 @@ esp_mqtt_client_handle_t client = nullptr;
 std::atomic<bool> mqttConnected{false};
 Preferences settings;
 QueueHandle_t settingsQueue = nullptr;
+QueueHandle_t alarmQueue = nullptr;
 GyroThresholds thresholds{0, 20, 100};
 
 bool validThresholds(const GyroThresholds &values) {
@@ -24,7 +25,7 @@ bool validThresholds(const GyroThresholds &values) {
 }
 
 void receiveThresholds(esp_mqtt_event_handle_t message) {
-  char payload[24];
+  char payload[64];
   if (!settingsQueue || message->topic_len != sizeof(THRESHOLD_TOPIC) - 1 ||
       memcmp(message->topic, THRESHOLD_TOPIC, sizeof(THRESHOLD_TOPIC) - 1) != 0 ||
       message->data_len <= 0 || message->data_len >= sizeof(payload) ||
@@ -33,7 +34,16 @@ void receiveThresholds(esp_mqtt_event_handle_t message) {
   }
   memcpy(payload, message->data, message->data_len);
   payload[message->data_len] = '\0';
-  unsigned long revision, warning, danger;
+  unsigned long revision, event, action;
+  int commandLength = 0;
+  if (alarmQueue && sscanf(payload, "alarm:%10lu:%10lu:%1lu%n", &revision, &event, &action,
+                           &commandLength) == 3 && commandLength == message->data_len &&
+      revision > 0 && action >= 1 && action <= 3) {
+    const AlarmCommand command{uint32_t(revision), uint32_t(event), uint32_t(action)};
+    xQueueOverwrite(alarmQueue, &command);
+    return;
+  }
+  unsigned long warning, danger;
   int consumed = 0;
   if (sscanf(payload, "%10lu:%4lu:%4lu%n", &revision, &warning, &danger, &consumed) != 3 ||
       consumed != message->data_len) {
@@ -74,10 +84,7 @@ void startMaketWifi() {
     }
     settingsQueue = xQueueCreate(1, sizeof(GyroThresholds));
   }
-  if (!WIFI_SSID[0]) {
-    Serial.println("Mode lokal: Wi-Fi belum dikonfigurasi.");
-    return;
-  }
+  alarmQueue = xQueueCreate(1, sizeof(AlarmCommand));
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
@@ -97,9 +104,6 @@ void serviceMaketNetwork() {
     } else {
       Serial.println("MQTT: gagal menyimpan ambang");
     }
-  }
-  if (!WIFI_SSID[0]) {
-    return;
   }
   static bool hadWifi = false;
   static uint32_t lastRetry = millis();
@@ -148,19 +152,23 @@ const GyroThresholds &maketThresholds() {
   return thresholds;
 }
 
-void publishMaketReading(int soil, int rain, const float (&gyro)[3],
-                         const char *condition, const char *status) {
+bool takeAlarmCommand(AlarmCommand &command) {
+  return alarmQueue && xQueueReceive(alarmQueue, &command, 0) == pdTRUE;
+}
+
+void publishMaketReading(int soil, int rain, unsigned rainSeconds, const float (&gyro)[3],
+                         const char *condition, const char *status, const char *orientation) {
   if (!mqttConnected || WiFi.status() != WL_CONNECTED) {
     return;
   }
-  char payload[350];
+  char payload[850];
   const int length = snprintf(payload, sizeof(payload),
     "{\"device_id\":\"maket-wifi\",\"simulation\":true,\"status\":\"%s\","
-    "\"sensors\":{\"soil_adc\":%d,\"rain_adc\":%d,\"soil_condition\":\"%s\","
+    "\"sensors\":{\"soil_adc\":%d,\"rain_adc\":%d,\"rain_wet_seconds\":%u,\"soil_condition\":\"%s\","
     "\"gyro_dps\":{\"x\":%.1f,\"y\":%.1f,\"z\":%.1f}},"
-    "\"thresholds\":{\"revision\":%u,\"warning_tenths\":%u,\"danger_tenths\":%u}}",
-    status, soil, rain, condition, gyro[0], gyro[1], gyro[2],
-    unsigned(thresholds.revision), unsigned(thresholds.warningTenths), unsigned(thresholds.dangerTenths));
+    "\"thresholds\":{\"revision\":%u,\"warning_tenths\":%u,\"danger_tenths\":%u},\"orientation\":%s}",
+    status, soil, rain, rainSeconds, condition, gyro[0], gyro[1], gyro[2],
+    unsigned(thresholds.revision), unsigned(thresholds.warningTenths), unsigned(thresholds.dangerTenths), orientation);
   if (length > 0 && length < sizeof(payload)) {
     esp_mqtt_client_enqueue(client, TOPIC, payload, length, 0, 0, true);
   }

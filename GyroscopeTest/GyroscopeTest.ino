@@ -4,6 +4,8 @@
 #include "SoilModel.h"
 #include "MaketNetwork.h"
 #include "MaketConfig.h"
+#include "RainTimer.h"
+#include "MaketOrientation.h"
 #include "esp32-hal-alloc-bt-classic-mem.h"
 #include "esp_a2dp_api.h"
 #include "esp_a2dp_legacy_api.h"
@@ -14,7 +16,8 @@ constexpr int SOIL_PIN = 34;
 constexpr int RAIN_PIN = 35;
 constexpr int BUZZER_PIN = 13;
 constexpr int RAIN_WET_ADC = 2924;
-constexpr uint32_t DANGER_HOLD_MS = 5000;
+constexpr uint8_t ACCEL_X_HIGH = 0x3B;
+MaketOrientation orientation;
 constexpr uint8_t WHO_AM_I = 0x75;
 constexpr uint8_t POWER_MANAGEMENT = 0x6B;
 constexpr uint8_t GYRO_CONFIG = 0x1B;
@@ -68,6 +71,20 @@ bool readGyroscope(float rates[3]) {
     const uint16_t word = (uint16_t(raw[2 * axis]) << 8) | raw[2 * axis + 1];
     rates[axis] = int16_t(word) / COUNTS_PER_DPS;
   }
+  return true;
+}
+
+bool readTilt(Tilt &tilt) {
+  uint8_t raw[6];
+  if (!readRegisters(sensorAddress, ACCEL_X_HIGH, raw, sizeof(raw))) return false;
+  float axes[3];
+  for (int axis = 0; axis < 3; ++axis) {
+    axes[axis] = int16_t((uint16_t(raw[2 * axis]) << 8) | raw[2 * axis + 1]) / 16384.0f;
+  }
+  const float x = axes[0], y = axes[1], z = axes[2];
+  const float gravity = sqrtf(x*x + y*y + z*z);
+  if (gravity < .85f || gravity > 1.15f) return false;
+  tilt = {atan2f(-x, hypotf(y, z)) * RAD_TO_DEG, atan2f(y, z) * RAD_TO_DEG};
   return true;
 }
 
@@ -161,10 +178,10 @@ void onBluetoothAudioEvent(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *data) {
     const auto state = data->conn_stat.state;
     if (speakerState.exchange(state) != state) {
       if (state == ESP_A2D_CONNECTION_STATE_CONNECTED) {
-        Serial.println("A2DP CONNECTED");
+        Serial.println("A2DP ACOME A5 CONNECTED");
         esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY);
       } else if (state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
-        Serial.println("A2DP DISCONNECTED");
+        Serial.println("A2DP ACOME A5 DISCONNECTED");
       }
     }
   } else if (event == ESP_A2D_PROF_STATE_EVT) {
@@ -200,7 +217,7 @@ void startBluetoothAudio() {
   bluetoothIdleSince = millis();
   lastConnectionAttempt = bluetoothIdleSince - BLUETOOTH_RETRY_MS;
   bluetoothActive = true;
-  Serial.println("A2DP WAITING (15000 ms)");
+  Serial.println("A2DP ACOME A5 WAITING (15000 ms)");
 }
 
 void serviceBluetoothAudio(uint32_t now) {
@@ -232,7 +249,7 @@ void serviceBluetoothAudio(uint32_t now) {
       now - lastConnectionAttempt >= BLUETOOTH_RETRY_MS) {
     lastConnectionAttempt = now;
     if (esp_a2d_source_connect(speakerAddress) == ESP_OK) {
-      Serial.println("A2DP CONNECTING");
+      Serial.println("A2DP ACOME A5 CONNECTING");
     }
   }
 }
@@ -275,23 +292,21 @@ void setup() {
   Serial.begin(115200);
   analogReadResolution(12);
   delay(1500);
-  calibrated = setupSensors() && calibrate(AlarmStatus::Safe);
+  orientation.begin();
+  const auto startupAlarm = orientation.active() && !orientation.muted() ? AlarmStatus::Danger : AlarmStatus::Safe;
+  calibrated = setupSensors() && calibrate(startupAlarm);
   startMaketWifi();
-  if (ENABLE_BLUETOOTH_SPEAKER) {
-    startBluetoothAudio();
-  }
+  if (ENABLE_BLUETOOTH_SPEAKER) startBluetoothAudio();
 }
 
 void loop() {
   static float peakRate[3] = {};
   static int soilSamples[SAMPLES_PER_REPORT];
   static int rainSamples[SAMPLES_PER_REPORT];
+  static RainTimer rainTimer;
   static int reportSamples = 0;
   static uint32_t lastGyroAttempt = millis();
-  static uint32_t lastMovement = 0;
-  static bool dangerActive = false;
   static bool warningActive = false;
-  static bool gyroReady = false;
   const unsigned long now = millis();
   serviceBluetoothAudio(now);
   serviceMaketNetwork();
@@ -302,8 +317,8 @@ void loop() {
   const bool manualCalibration = Serial.read() == 'c';
   if (manualCalibration || (!calibrated && now - lastGyroAttempt >= GYRO_RETRY_MS)) {
     reportSamples = 0;
-    gyroReady = false;
-    const auto recoveryAlarm = dangerActive ? AlarmStatus::Danger : AlarmStatus::GyroFault;
+    orientation.invalidate();
+    const auto recoveryAlarm = orientation.active() ? (orientation.muted() ? AlarmStatus::Safe : AlarmStatus::Danger) : AlarmStatus::GyroFault;
     serviceBuzzer(recoveryAlarm, millis());
     calibrated = setupSensors() && calibrate(recoveryAlarm);
     lastGyroAttempt = millis();
@@ -312,9 +327,6 @@ void loop() {
   if (calibrated) {
     float rates[3];
     if (readGyroscope(rates)) {
-      if (gyroReady && dangerActive && now - lastMovement >= DANGER_HOLD_MS) {
-        dangerActive = false;
-      }
       soilSamples[reportSamples] = soil;
       rainSamples[reportSamples] = rain;
       for (int axis = 0; axis < 3; ++axis) {
@@ -324,43 +336,43 @@ void loop() {
         }
       }
       if (++reportSamples == SAMPLES_PER_REPORT) {
-        gyroReady = true;
         Serial.printf("Puncak gyro (dps)  X=%+6.1f  Y=%+6.1f  Z=%+6.1f\n",
                       peakRate[0], peakRate[1], peakRate[2]);
         const float peakDps = roundf(10 * max(fabsf(peakRate[0]),
                                               max(fabsf(peakRate[1]), fabsf(peakRate[2])))) / 10;
         const auto &thresholds = maketThresholds();
-        if (peakDps >= thresholds.dangerTenths / 10.0f) {
-          lastMovement = now;
-          dangerActive = true;
-        } else if (dangerActive && now - lastMovement >= DANGER_HOLD_MS) {
-          dangerActive = false;
-        }
+        Tilt angle{};
+        const bool tiltValid = readTilt(angle);
+        orientation.update(angle, tiltValid, peakDps, thresholds);
+        char orientationPayload[430];
+        orientation.format(orientationPayload, sizeof(orientationPayload), tiltValid);
         const int medianSoil = medianAdc(soilSamples);
         const int medianRain = medianAdc(rainSamples);
         const int soilIndex = (100 * (4095 - medianSoil) + 4094) / 4095;
         const SoilCondition condition = SOIL_BY_INDEX[soilIndex];
         const bool gyroWarning = peakDps >= thresholds.warningTenths / 10.0f;
         const bool rainWet = medianRain < RAIN_WET_ADC;
-        warningActive = gyroWarning || rainWet || condition == SoilCondition::Wet;
+        const unsigned rainSeconds = rainTimer.update(rainWet, millis());
+        warningActive = gyroWarning || rainSeconds >= 120 || condition == SoilCondition::Wet;
         const char *soilLabel = condition == SoilCondition::Wet ? "basah"
                               : condition == SoilCondition::Moist ? "lembap" : "kering";
-        const char *status = dangerActive ? "bahaya" : warningActive ? "waspada" : "aman";
+        const char *status = orientation.active() ? "bahaya" : warningActive ? "waspada" : "aman";
         Serial.printf("Model tanah=%s | Status=%s\n", soilLabel, status);
         Serial.printf("Indikator: gyro=%.1f dps | pelat=%s\n",
                       peakDps, rainWet ? "basah" : "kering");
-        publishMaketReading(medianSoil, medianRain, peakRate, soilLabel, status);
+        publishMaketReading(medianSoil, medianRain, rainSeconds, peakRate, soilLabel, status, orientationPayload);
         reportSamples = 0;
       }
     } else {
       reportSamples = 0;
-      gyroReady = calibrated = false;
+      orientation.invalidate();
+      calibrated = false;
       sensorAddress = 0;
       lastGyroAttempt = millis();
       Serial.println("ERROR: MPU6050 terputus; akan dicoba ulang");
     }
   }
-  serviceBuzzer(dangerActive ? AlarmStatus::Danger :
+  serviceBuzzer(orientation.active() ? (orientation.muted() ? AlarmStatus::Safe : AlarmStatus::Danger) :
                 !calibrated ? AlarmStatus::GyroFault :
                 warningActive ? AlarmStatus::Warning : AlarmStatus::Safe, millis());
   delay(100);
