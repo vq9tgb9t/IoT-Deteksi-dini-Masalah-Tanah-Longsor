@@ -66,7 +66,12 @@ class MaketOrientation {
     } else if (command.action == 2 && (!saved.active || saved.muted)) {
       next.reference = current;
       next.ready = true;
-    } else if (command.action == 3 && saved.active && saved.muted) {
+    } else if (command.action == 3 && saved.active) {
+      if (!saved.hasEnd) {
+        next.end = current;
+        next.hasEnd = true;
+      }
+      next.muted = true;
       next.active = false;
     } else {
       return;
